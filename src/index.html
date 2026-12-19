@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scorpion</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">▧</span><span>Image Manager</span></div>
+      <div class="top-actions">
+        <span class="status" id="top-status">No images loaded</span>
+        <button class="button primary" id="add-button" type="button">＋ Add images</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="section-title"><span>Files</span><span class="count" id="file-count">0 items</span></div>
+          <input class="search" id="search" type="search" placeholder="Search filenames…" aria-label="Search filenames">
+        </div>
+        <div class="file-list" id="file-list" aria-label="Image files">
+          <div class="empty-list" id="list-empty">No images yet.<br>Choose files to get started.</div>
+        </div>
+      </aside>
+
+      <section class="details" aria-live="polite">
+        <div class="details-inner" id="detail-content">
+          <div class="welcome">
+            <div class="welcome-inner">
+              <div class="welcome-icon">▧</div>
+              <h1>No image selected</h1>
+              <div>Add one or more images to see their preview, filename, and file details here.</div>
+              <p><button class="button primary" id="welcome-add" type="button">＋ Choose images</button></p>
+              <div class="hint">This is a frontend prototype. Files are not uploaded anywhere.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const fileList = document.querySelector('#file-list');
+    const listEmpty = document.querySelector('#list-empty');
+    const detailContent = document.querySelector('#detail-content');
+    const searchInput = document.querySelector('#search');
+    const fileCount = document.querySelector('#file-count');
+    const topStatus = document.querySelector('#top-status');
+    const core = window.__TAURI__.core;
+    const dialog = window.__TAURI__.dialog;
+    const opener = window.__TAURI__.opener;
+    console.log(window.__TAURI__);
+
+    // Object URLs are used only for previews and are released when an item is removed.
+    const items = [];
+    let selectedId = null;
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let value = bytes / 1024;
+      let unit = 0;
+      while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+      return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[unit]}`;
+    }
+
+    function dimensionsFor(item) {
+      return new Promise(resolve => {
+        const image = new Image();
+        image.onload = () => resolve(`${image.naturalWidth} × ${image.naturalHeight}`);
+        image.onerror = () => resolve('Unavailable');
+        image.src = item.url;
+      });
+    }
+
+    function addFiles(loaded) {
+      for (const f of loaded) {
+        const item = {
+          id: crypto.randomUUID(),
+          name: f.path.split("/").pop(),
+          url: core.convertFileSrc(f.path),
+          path: f.path,
+          had_metadata: f.had_metadata,
+          metadata: f.metadata,
+        };
+        items.push(item);
+      }
+      console.log(items);
+      if (!selectedId && items.length) selectedId = items[0].id;
+      renderList();
+      renderSelected();
+    }
+
+    async function greet(p) {
+      return await core.invoke("greet", { p: p });
+    }
+
+    async function retreive_metadata(path) {
+      return await core.invoke("retreive_metadata", { path: path });
+    }
+
+    async function save_metadata(path, md) {
+      return await core.invoke("save_metadata", { path: path, md: md });
+    }
+
+    const generic_ifd_schema = {
+        ImageWidth : {
+            tag: 0x100,
+            type: "long",
+            count: 1,
+            default: null,
+            range: null,
+        },
+        ImageLength : {
+            tag: 0x101,
+            type: "long",
+            count: 1,
+            default: null,
+            range: null,
+        },
+        BitsPerSample : {
+            tag: 0x102,
+            type: "short",
+            count: 3,
+            default: [8, 8, 8],
+            range: null,
+        },
+        Compression : {
+            tag: 0x103,
+            type: "short",
+            count: 1,
+            default: null,
+            range: [1, 6],
+        },
+        PhotometricInterpretation : {
+            tag: 0x106,
+            type: "short",
+            count: 1,
+            default: null,
+            range: [2, 6],
+        },
+        Orientation : {
+            tag: 0x112,
+            type: "short",
+            count: 1,
+            default: 1,
+            range: [1, 2, 3, 4, 5, 6, 7, 8],
+        },
+        SamplesPerPixel : {
+            tag: 0x115,
+            type: "short",
+            count: 1,
+            default: 3,
+            range: null,
+        },
+        PlanarConfiguration : {
+            tag: 0x11c,
+            type: "short",
+            count: 1,
+            default: 1,
+            range: [1, 2],
+        },
+        YCbCrSubSampling : {
+            tag: 0x212,
+            type: "short",
+            count: 2,
+            default: null,
+            range: [[2, 1], [2, 2]],
+        },
+        YCbCrPositioning : {
+            tag: 0x213,
+            type: "short",
+            count: 1,
+            default: 1,
+            range: [1, 2],
+        },
+        XResolution : {
+            tag: 0x11a,
+            type: "rational",
+            count: 1,
+            default: 72,
+            range: null,
+        },
+        YResolution : {
+            tag: 0x11b,
+            type: "rational",
+            count: 1,
+            default: 72,
+            range: null,
+        },
+        ResolutionUnit : {
+            tag: 0x128,
+            type: "short",
+            count: 1,
+            default: 2,
+            range: [2, 3],
+        },
+        RowsPerStrip : {
+            tag: 0x116,
+            type: "long",
+            count: 1,
+            default: null,
+            range: null,
+        },
+        // TODO thumbnail and stripes
+        
+    };
+
+    // TODO proper ui editor
+    function buildGenericIfdDisplay(ifd) {
+        const ifdSection = document.createElement('section');
+    }
+
+    function buildMetadataDisplay(metadata) {
+        const metadataSection = document.createElement('section');
+    }
+
+    function renderList() {
+      const query = searchInput.value.trim().toLowerCase();
+      const visibleItems = items.filter(item => item.name.toLowerCase().includes(query));
+      fileList.replaceChildren();
+      listEmpty.classList.toggle('hidden', visibleItems.length !== 0);
+      listEmpty.innerHTML = items.length ? 'No matching filenames.' : 'No images yet.<br>Choose files to get started.';
+      for (const item of visibleItems) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = `file-row${item.id === selectedId ? ' selected' : ''}`;
+        row.setAttribute('aria-pressed', String(item.id === selectedId));
+
+        const thumb = document.createElement('span');
+        thumb.className = 'thumb';
+        const image = document.createElement('img');
+        image.src = item.url;
+        image.alt = '';
+        image.onerror = () => { image.remove(); thumb.textContent = '▧'; };
+        thumb.append(image);
+
+        const copy = document.createElement('span');
+        copy.className = 'file-copy';
+        const name = document.createElement('span');
+        name.className = 'filename';
+        name.textContent = item.name;
+        const meta = document.createElement('span');
+        meta.className = 'file-meta';
+        meta.textContent = `${item.dimensions} · ${formatBytes(item.size)}`;
+        copy.append(name, meta);
+        row.append(thumb, copy);
+        row.addEventListener('click', () => { selectedId = item.id; renderList(); renderSelected(); });
+        fileList.append(row);
+      }
+      fileCount.textContent = `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
+      topStatus.textContent = items.length ? `${items.length} loaded` : 'No images loaded';
+    }
+
+    function renderDetails(item) {
+      detailContent.replaceChildren();
+      const wrapper = document.createElement('div');
+      wrapper.className = 'details-inner';
+
+      const heading = document.createElement('div');
+      heading.className = 'detail-heading';
+      const titleBlock = document.createElement('div');
+      const title = document.createElement('h1');
+      title.textContent = item.name;
+      const subtitle = document.createElement('div');
+      subtitle.className = 'subheading';
+      subtitle.textContent = 'Selected local file';
+      titleBlock.append(title, subtitle);
+      heading.append(titleBlock);
+
+      const preview = document.createElement('div');
+      preview.className = 'preview';
+      const previewImage = document.createElement('img');
+      previewImage.src = item.url;
+      previewImage.alt = item.name;
+      previewImage.onerror = () => {
+        preview.replaceChildren();
+        const message = document.createElement('div');
+        message.className = 'preview-placeholder';
+        message.textContent = 'This file could not be previewed by the browser.';
+        preview.append(message);
+      };
+      preview.append(previewImage);
+
+      const grid = document.createElement('div');
+      grid.className = 'content-grid';
+      const propertiesSection = document.createElement('section');
+      const propertiesTitle = document.createElement('h2');
+      propertiesTitle.textContent = 'Properties';
+      const properties = document.createElement('dl');
+      properties.className = 'properties';
+      const extension = item.name.includes('.') ? item.name.split('.').pop().toUpperCase() : 'Unknown';
+      const rows = [
+        ['Filename', item.name],
+        ['Format', extension],
+        ['Path', item.path],
+        // TODO perhaps add dimensions and file size
+      ];
+      for (const [label, value] of rows) {
+        const row = document.createElement('div'); row.className = 'property';
+        const dt = document.createElement('dt'); dt.textContent = label;
+        const dd = document.createElement('dd'); dd.textContent = value;
+        row.append(dt, dd); properties.append(row);
+      }
+      propertiesSection.append(propertiesTitle, properties);
+
+      const metadataSection = document.createElement('section');
+      const metadataEdit = document.createElement('textarea'); metadataEdit.textContent = JSON.stringify(item.metadata);
+      const actions = document.createElement('div'); actions.className = 'actions';
+      const copyButton = document.createElement('button');
+      copyButton.className = 'action-button'; copyButton.type = 'button'; copyButton.textContent = 'Copy metadata';
+      copyButton.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(metadataEdit.textContent); alert("Copied"); }
+        catch { alert("Clipboard unavailable"); }
+      });
+      const reloadButton = document.createElement('button');
+      reloadButton.className = 'action-button'; reloadButton.type = 'button'; reloadButton.textContent = 'Reload metadata';
+      reloadButton.addEventListener('click', () => {
+        metadataEdit.textContent = JSON.stringify(item.metadata);
+      });
+      const saveButton = document.createElement('button');
+      saveButton.className = 'action-button'; saveButton.type = 'button'; saveButton.textContent = 'Save metadata';
+      saveButton.addEventListener('click', async () => {
+        const result = await save_metadata(item.path, metadataEdit.value);
+        if (result === "ERROR") {
+            alert("Couldn't save metadata");
+            return;
+        }
+        alert("Saved metadata");
+        const raw = await retreive_metadata(item.path);
+        var i = raw.indexOf(',');
+        var retreived = [raw.slice(0,i), raw.slice(i+1)];
+        if (retreived[0] == "ERROR") {
+            alert("Couldn't load updated metadata for " + path);
+            return;
+        }
+        item.metadata = JSON.parse(retreived[1]);
+        metadataEdit.textContent = JSON.stringify(item.metadata);
+      });
+      const removeButton = document.createElement('button');
+      removeButton.className = 'action-button danger'; removeButton.type = 'button'; removeButton.textContent = 'Remove from list';
+      removeButton.addEventListener('click', () => removeItem(item.id));
+      actions.append(copyButton, reloadButton, saveButton, removeButton);
+      metadataSection.append(metadataEdit, actions);
+
+      grid.append(propertiesSection, metadataSection);
+      wrapper.append(heading, preview, grid);
+      detailContent.append(wrapper);
+    }
+
+    function renderSelected() {
+      const selected = items.find(item => item.id === selectedId);
+      if (selected) renderDetails(selected);
+      else {
+        detailContent.innerHTML = '<div class="welcome"><div class="welcome-inner"><div class="welcome-icon">▧</div><h1>No image selected</h1><div>Select an image from the list, or add files to get started.</div></div></div>';
+      }
+    }
+
+    function removeItem(id) {
+      const index = items.findIndex(item => item.id === id);
+      if (index < 0) return;
+      URL.revokeObjectURL(items[index].url);
+      items.splice(index, 1);
+      if (selectedId === id) selectedId = items[Math.min(index, items.length - 1)]?.id ?? null;
+      renderList();
+      renderSelected();
+    }
+
+    async function chooseFiles() {
+      const paths = await dialog.open({
+        multiple: true,
+        directory: false,
+        pickerMode: 'image',
+        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp']}],
+      });
+      const loaded = [];
+      for (const path of paths) {
+        const raw = await retreive_metadata(path);
+        var i = raw.indexOf(',');
+        var retreived = [raw.slice(0,i), raw.slice(i+1)];
+        if (retreived[0] == "ERROR") {
+            alert("Couldn't load " + path);
+            continue;
+        }
+        loaded.push({path: path, metadata: JSON.parse(retreived[1]), had_metadata: retreived[0] == "OK"});
+      }
+      addFiles(loaded);
+    }
+
+    document.querySelector('#add-button').addEventListener('click', () => chooseFiles());
+    document.querySelector('#welcome-add').addEventListener('click', () => chooseFiles());
+    searchInput.addEventListener('input', renderList);
+  </script>
+</body>
+</html>
